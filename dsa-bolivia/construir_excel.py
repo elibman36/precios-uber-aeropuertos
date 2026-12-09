@@ -60,6 +60,7 @@ ws_ext = wb.create_sheet("Externo")
 ws_fis = wb.create_sheet("Fiscal_Deuda")
 ws_ind = wb.create_sheet("Indicadores")
 ws_esc = wb.create_sheet("Escenarios")
+ws_pp = wb.create_sheet("Programa_vs_Propuesta")
 ws_mc = wb.create_sheet("Estocastico")
 ws_cmp = wb.create_sheet("FMI_vs_Modelo")
 ws_src = wb.create_sheet("Fuentes")
@@ -189,6 +190,9 @@ SUP_SERIES = [
     ("i_ext", ("Tasa efectiva deuda externa pública", "%", "pct", "Supuesto (multilateral SOFR+, bonos 4,5%/7,5%)")),
     ("bcb_share", ("Deuda interna en moneda local en manos del BCB", "%", "pct", "BCB ~54,6% de la deuda interna (Jubileo/ANF); cae 2 pp/año")),
     ("ddom_usd", ("Deuda interna en USD o indexada (MVDOL)", "USD mm M", "usd", "Supuesto; incluye bonos canjeados a MVDOL (mar-2026)")),
+    ("Propuesta de consolidación gradual (Producto 3)", None),
+    ("prop_pb", ("Propuesta: saldo primario menos el del programa", "pp PIB", "pct", "Producto 3, Cuadro 3: -1,1 pp en 2027-28, -0,7 en 2029, -0,6 en 2030, -0,5 en 2031, -0,2 en 2032, 0 desde 2033")),
+    ("prop_disb", ("Propuesta: desembolsos multilaterales de proyecto adicionales", "USD mm M", "usd", "~USD 1.060 M en 2027-31 (CAF, BID, BM) para el piso de inversión; siguen aunque rija la cláusula")),
 ]
 
 ws_sup["A1"] = "Supuestos del modelo"
@@ -215,7 +219,7 @@ for key, meta in SUP_SERIES:
             return v
         return float(v)
     write_row(ws_sup, "sup", r, key, label, unit, fn, fmt, note,
-              key_fill=key in ("p_prec", "v_hydro", "pb_nc", "rer_base"))
+              key_fill=key in ("p_prec", "v_hydro", "pb_nc", "rer_base", "prop_pb"))
     r += 1
 
 # Escalares
@@ -279,6 +283,8 @@ PARAM_LABEL = {
     "reprof": "Reperfilamiento (1 = sí)",
     "sub_return": "Retorno de subsidio (fracción import. comb.)",
     "cont": "Pasivos contingentes 2027 (% PIB)",
+    "prop": "Propuesta de consolidación gradual (1 = sí)",
+    "clause": "Cláusula contingente (1 = sendero vuelve al programa desde 2028)",
 }
 ws_sup.cell(row=r, column=1, value="#").font = HDR_FONT
 ws_sup.cell(row=r, column=2, value="Escenario").font = HDR_FONT
@@ -300,7 +306,7 @@ for i, (name, q) in enumerate(SCEN):
     for j, k in enumerate(m.PARAM_KEYS):
         c = ws_sup.cell(row=r, column=3 + j, value=float(q[k]))
         c.font = BLUE
-        c.number_format = '0.0%;-0.0%;"-"' if k not in ("priv_shift", "fdi_mult", "reprof") else '0.00;-0.00;"-"'
+        c.number_format = '0.0%;-0.0%;"-"' if k not in ("priv_shift", "fdi_mult", "reprof", "prop", "clause") else '0.00;-0.00;"-"'
     if name.startswith("Réplica"):
         ws_sup.cell(row=r, column=3 + m.PARAM_KEYS.index("rer_adj")).comment = Comment(
             "Calibrado en modelo.py: ajuste del TCR 2027-29 que lleva la deuda a 89,2% del PIB en 2029 "
@@ -341,6 +347,14 @@ def I(key, t):
 
 CUR = [None]
 
+
+def PROP(t):
+    """Diferencia de saldo primario de la Propuesta vigente en el año t (fórmula)."""
+    if t < 2:
+        return "0"
+    on = P('prop') if t == 2 else f"{P('prop')}*(1-{P('clause')})"
+    return f"{on}*{S('prop_pb', t)}"
+
 EXT_SPEC = [
     ("Precios efectivos (escenario activo)", None),
     ("P_prec", "Precios metales preciosos", "índice", "idx",
@@ -375,7 +389,7 @@ EXT_SPEC = [
     ("M_nf_pre", "Import. resto antes del ajuste", "USD mm M", "usd",
      lambda t: f"={S('m_nf0', t)}" if t < 2 else
      (f"={E('M_nf', t - 1)}*(1+{SC('pi_world')})*(1+{SC('eta_y')}*{E('g_pre', t)})*(1-{SC('eps_m')}*{E('rd', t)})"
-      f"-{SC('mu')}*{P('fis_slip')}*{F('Yusd', t - 1)}")),
+      f"-{SC('mu')}*({P('fis_slip')}+{PROP(t)}-{PROP(t - 1)})*{F('Yusd', t - 1)}")),
     ("M_nf", "Import. resto (después del ajuste)", "USD mm M", "usd",
      lambda t: f"={E('M_nf_pre', t)}" if t == 0 else f"={E('M_nf_pre', t)}-{E('gap', t)}"),
     ("M", "Importaciones de bienes", "USD mm M", "usd",
@@ -399,7 +413,8 @@ EXT_SPEC = [
     ("Cuenta financiera y reservas (USD miles de millones)", None),
     ("fdi", "IED neta", "USD mm M", "usd",
      lambda t: f"={S('fdi', t)}" if t < 2 else f"={S('fdi', t)}*{P('fdi_mult')}"),
-    ("disb", "Desembolsos deuda externa pública", "USD mm M", "usd", lambda t: f"={S('disb', t)}"),
+    ("disb", "Desembolsos deuda externa pública", "USD mm M", "usd",
+     lambda t: f"={S('disb', t)}" if t < 2 else f"={S('disb', t)}+{P('prop')}*{S('prop_disb', t)}"),
     ("amort", "Amortizaciones deuda externa pública", "USD mm M", "usd",
      lambda t: f"={S('amort', t)}" if t == 0 else
      f"={S('amort', t)}+{P('reprof')}*({S('reprof_repay', t)}-{S('reprof_relief', t)})"),
@@ -456,7 +471,7 @@ FIS_SPEC = [
      (f"={S('sub_share', t)}*{E('M_fuel', t)}*{F('ERavg', t)}" if t < 2 else
       f"=({S('sub_share', t)}+{P('sub_return')})*{E('M_fuel', t)}*{F('ERavg', t)}")),
     ("pb_nc", "Balance primario no-commodity", "% PIB", "pct",
-     lambda t: f"={S('pb_nc', t)}" if t < 2 else f"={S('pb_nc', t)}+{P('fis_slip')}"),
+     lambda t: f"={S('pb_nc', t)}" if t < 2 else f"={S('pb_nc', t)}+{P('fis_slip')}+{PROP(t)}"),
     ("PB", "Balance primario", "Bs mm M", "bs",
      lambda t: f"={SC('pb0')}*{F('Y', t)}" if t == 0 else
      f"={F('pb_nc', t)}*{F('Y', t)}+{F('rev_h', t)}+{F('rev_m', t)}-{F('sub', t)}"),
@@ -626,7 +641,7 @@ ws["A2"] = ("Modelo anual 2025-2035. Deuda pública del SPNF + balanza de pagos 
 ws["A2"].font = Font(name=FONT, italic=True, size=9)
 ws["A4"] = "Cómo usarlo"
 ws["A4"].font = BOLD
-ws["A6"] = "Escenario activo (1-8) ►"
+ws["A6"] = f"Escenario activo (1-{len(SCEN)}) ►"
 ws["A6"].font = BOLD
 ws["C6"] = ACTIVE
 ws["C6"].font = Font(name=FONT, bold=True, color="0000FF", size=12)
@@ -688,7 +703,8 @@ ws["A1"].font = TITLE
 ws["A2"] = ("Valores calculados por el motor en Python con las mismas ecuaciones que las hojas de fórmulas; "
             "seleccionando el escenario en Portada!C6 las hojas vivas reproducen estas cifras.")
 ws["A2"].font = Font(name=FONT, italic=True, size=9)
-PALETTE = ["2A78D6", "EB6834", "1BAF7A", "EDA100", "E87BA4", "008300", "6250D6", "E34948"]
+PALETTE = ["2A78D6", "EB6834", "1BAF7A", "EDA100", "E87BA4", "008300", "6250D6", "E34948",
+           "1F3864", "7F7F7F", "B4C7E7"]
 blocks = [("d_gdp", "Deuda pública / PIB", "pct"), ("R", "Reservas brutas (USD mm M)", "usd"),
           ("ER", "Tipo de cambio fin de año (Bs/USD)", "er"), ("gfn_gdp", "NBF / PIB", "pct"),
           ("ca_gdp", "Cuenta corriente / PIB", "pct"), ("ds_x", "Servicio deuda externa / export.", "pct"),
@@ -849,6 +865,118 @@ add_chart_rows(ws, "Abanico: reservas brutas (USD mm M)", "USD mm M", h, h + 1, 
 setw(ws, {"A": 52, "B": 2, **{col(t): 9 for t in range(T)}})
 
 # ---------------------------------------------------------------------------
+# PROGRAMA vs PROPUESTA (salida del motor Python)
+# ---------------------------------------------------------------------------
+ws = ws_pp
+ws["A1"] = "Programa vs Propuesta de consolidación gradual (salida de modelo.py)"
+ws["A1"].font = TITLE
+ws["A2"] = ("Programa = escenario base (déficits globales del programa con el FMI). Propuesta = sendero primario más gradual "
+            "del Producto 3 (fila 'Propuesta' de Supuestos) con desembolsos multilaterales de proyecto adicionales. "
+            "Misma macro y mismas reglas externas en ambos. Para verlos en las hojas vivas: escenarios 1 y 9 en Portada!C6.")
+ws["A2"].font = Font(name=FONT, italic=True, size=9)
+ws["A2"].alignment = Alignment(wrap_text=True, vertical="top")
+ws.merge_cells("A2:N2")
+ws.row_dimensions[2].height = 30
+o_prog = dict(results)[SCEN[0][0]]
+o_prop = dict(results)["Propuesta (consolidación gradual)"]
+r = 4
+pp_rows = {}
+for key, lab, fmt in [("pb_gdp", "Balance primario / PIB", "pct"), ("ob_gdp", "Balance global / PIB", "pct"),
+                      ("d_gdp", "Deuda pública / PIB", "pct"), ("gfn_gdp", "NBF / PIB", "pct"),
+                      ("R", "Reservas brutas (USD mm M)", "usd"), ("ER", "Tipo de cambio fin de año (Bs/USD)", "er"),
+                      ("ds_x", "Servicio deuda externa / export.", "pct"),
+                      ("disb", "Desembolsos deuda externa pública (USD mm M)", "usd")]:
+    ws.cell(row=r, column=1, value=lab).font = BOLD
+    for cc in range(1, FIRST_COL + T):
+        ws.cell(row=r, column=cc).fill = SEC_FILL
+    r += 1
+    ws.cell(row=r, column=1, value="Sendero").font = HDR_FONT
+    for t, y in enumerate(YEARS):
+        ws.cell(row=r, column=FIRST_COL + t, value=str(y)).font = HDR_FONT
+    for cc in range(1, FIRST_COL + T):
+        ws.cell(row=r, column=cc).fill = HDR_FILL
+    hdr = r
+    r += 1
+    for nm, o in [("Programa", o_prog), ("Propuesta", o_prop)]:
+        ws.cell(row=r, column=1, value=nm).font = BLACK
+        for t in range(T):
+            if key in ("ds_x", "gfn_gdp") and t == 0:
+                continue
+            c = ws.cell(row=r, column=FIRST_COL + t, value=float(o[key][0, t]))
+            c.number_format = FMT[fmt]
+            c.font = BLACK
+        r += 1
+    ws.cell(row=r, column=1, value="Diferencia (Propuesta - Programa)").font = Font(name=FONT, italic=True, size=9)
+    for t in range(T):
+        if key in ("ds_x", "gfn_gdp") and t == 0:
+            continue
+        cl = col(t)
+        c = ws.cell(row=r, column=FIRST_COL + t, value=f"={cl}{r - 1}-{cl}{r - 2}")
+        c.number_format = FMT[fmt]
+        c.font = Font(name=FONT, italic=True, size=9)
+    pp_rows[key] = (hdr, r - 1)
+    r += 2
+
+ws.cell(row=r, column=1, value="Escenarios de tensión: Programa vs Propuesta").font = BOLD
+for cc in range(1, FIRST_COL + 7):
+    ws.cell(row=r, column=cc).fill = SEC_FILL
+r += 1
+heads = ["Escenario", "", "Deuda 2035 Programa", "Deuda 2035 Propuesta", "Diferencia",
+         "Deuda máxima 2027-35 Programa", "Deuda máxima 2027-35 Propuesta", "Reservas 2029 Programa",
+         "Reservas 2029 Propuesta"]
+for j, h in enumerate(heads):
+    c = ws.cell(row=r, column=1 + j, value=h)
+    c.font = HDR_FONT
+    c.fill = HDR_FILL
+    c.alignment = Alignment(wrap_text=True, vertical="top")
+ws.row_dimensions[r].height = 42
+r += 1
+i29, i35 = YEARS.index(2029), YEARS.index(2035)
+STRESS = m.stress_programa_propuesta()
+for name, a, b in STRESS:
+    ws.cell(row=r, column=1, value=name).font = BLACK
+    vals = [a["d_gdp"][0, i35], b["d_gdp"][0, i35], None, a["d_gdp"][0, 2:].max(), b["d_gdp"][0, 2:].max(),
+            a["R"][0, i29], b["R"][0, i29]]
+    for j, v in enumerate(vals):
+        cc = 3 + j
+        if v is None:
+            c = ws.cell(row=r, column=cc, value=f"=D{r}-C{r}")
+        else:
+            c = ws.cell(row=r, column=cc, value=float(v))
+        c.number_format = FMT["usd"] if j >= 5 else FMT["pct"]
+        c.font = BLACK
+    r += 1
+clause = dict(results)["Propuesta + metales, con cláusula contingente"]
+ws.cell(row=r, column=1, value="Reversión de metales, Propuesta con cláusula contingente").font = BLACK
+for cc, v, f in [(4, clause["d_gdp"][0, i35], "pct"), (7, clause["d_gdp"][0, 2:].max(), "pct"),
+                 (9, clause["R"][0, i29], "usd")]:
+    c = ws.cell(row=r, column=cc, value=float(v))
+    c.number_format = FMT[f]
+    c.font = BLACK
+r += 2
+notes = [
+    "La Propuesta entra como diferencia de saldo primario contra el programa; su efecto sobre importaciones usa la "
+    "misma propensión que el desliz fiscal (mu), aplicada a la variación anual de esa diferencia.",
+    "Cláusula contingente: si caen los metales preciosos, el sendero primario vuelve al del programa desde 2028; "
+    "los préstamos de proyecto ya comprometidos siguen.",
+    "No incluye el efecto de una consolidación más gradual y de más inversión sobre el crecimiento, que achicaría la diferencia.",
+]
+for t_ in notes:
+    c = ws.cell(row=r, column=1, value=f"• {t_}")
+    c.font = Font(name=FONT, size=9)
+    c.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=13)
+    ws.row_dimensions[r].height = 26
+    r += 1
+setw(ws, {"A": 46, "B": 2, **{col(t): 10 for t in range(T)}})
+h, l = pp_rows["d_gdp"]
+add_chart_rows(ws, "Deuda pública / PIB: Programa vs Propuesta", "% PIB", h, h + 1, l - 1, "O4", "0%",
+               ["2A78D6", "9EC5F4"], ymin=0.6)
+h, l = pp_rows["R"]
+add_chart_rows(ws, "Reservas brutas: Programa vs Propuesta (USD mm M)", "USD mm M", h, h + 1, l - 1, "O27", "0.0",
+               ["2A78D6", "9EC5F4"])
+
+# ---------------------------------------------------------------------------
 # FMI vs MODELO
 # ---------------------------------------------------------------------------
 ws = ws_cmp
@@ -943,7 +1071,11 @@ for i, (a, b) in enumerate(SRC):
     c = ws.cell(row=4 + i, column=2, value=b)
     c.hyperlink = b
     c.font = Font(name=FONT, color="0563C1", underline="single", size=9)
-ws.cell(row=5 + len(SRC), column=1, value=(
+ws.cell(row=4 + len(SRC), column=1,
+        value="Propuesta de consolidación fiscal para Bolivia (Producto 3, dic-2026): sendero primario, "
+              "desembolsos multilaterales y cláusula contingente").font = BLACK
+ws.cell(row=4 + len(SRC), column=2, value="Documento de trabajo (sin URL pública)").font = BLACK
+ws.cell(row=6 + len(SRC), column=1, value=(
     "Nota: varias cifras provienen de prensa que cita fuentes oficiales; el acceso directo a imf.org y bcb.gob.bo "
     "no estuvo disponible al construir el modelo. Verificar contra los documentos originales antes de publicar.")).font = Font(name=FONT, italic=True, size=9)
 setw(ws, {"A": 70, "B": 110})

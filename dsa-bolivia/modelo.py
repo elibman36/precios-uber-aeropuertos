@@ -73,6 +73,12 @@ SERIES = {
     "bcb_share": path({2025: 0.55, 2026: 0.55, 2027: 0.53, 2028: 0.51, 2029: 0.49, 2030: 0.47,
                        2031: 0.45, 2032: 0.43, 2033: 0.41, 2034: 0.39, 2035: 0.37}),
     "ddom_usd": path({2025: 2.0}),
+    # Propuesta de consolidación gradual (Producto 3): diferencia de saldo primario contra el
+    # programa (pp del PIB; negativo = más déficit) y desembolsos multilaterales de proyecto
+    # adicionales que financian el piso de inversión (USD miles de millones; ~1.060 M en 2027-31)
+    "prop_pb": path({2025: 0.0, 2027: -0.011, 2028: -0.011, 2029: -0.007, 2030: -0.006,
+                     2031: -0.005, 2032: -0.002, 2033: 0.0}),
+    "prop_disb": path({2025: 0.0, 2027: 0.15, 2028: 0.19, 2029: 0.22, 2030: 0.24, 2031: 0.26, 2032: 0.0}),
 }
 
 SCALARS = {
@@ -112,9 +118,13 @@ SCENARIOS = [
     ("Combinado (tormenta)", {"sh_prec": -0.25, "sh_basem": -0.10, "hydro_extra": -0.05, "fis_slip": -0.01,
                               "priv_shift": -0.4, "fdi_mult": 0.7, "g_shock": -0.010, "cont": 0.03}),
     ("Base + reperfilamiento bilateral/bonos", {"reprof": 1}),
+    ("Propuesta (consolidación gradual)", {"prop": 1}),
+    ("Propuesta + reversión de metales", {"prop": 1, "sh_prec": -0.35, "sh_basem": -0.10, "g_shock": -0.010}),
+    ("Propuesta + metales, con cláusula contingente", {"prop": 1, "clause": 1, "sh_prec": -0.35,
+                                                       "sh_basem": -0.10, "g_shock": -0.010}),
 ]
 PARAM_KEYS = ["sh_prec", "sh_basem", "sh_oil", "hydro_extra", "fis_slip", "g_shock", "rer_adj",
-              "priv_shift", "fdi_mult", "reprof", "sub_return", "cont"]
+              "priv_shift", "fdi_mult", "reprof", "sub_return", "cont", "prop", "clause"]
 PARAM_DEFAULT = {k: 0.0 for k in PARAM_KEYS}
 PARAM_DEFAULT["fdi_mult"] = 1.0
 
@@ -176,6 +186,16 @@ def run(params=None, series=None, shocks=None, n=1):
     for t in range(1, T):
         proj = t >= 2
         f = lambda key: S[key][t]
+        def prop_at(k):  # diferencia de saldo primario de la Propuesta vigente en el año k
+            # con cláusula contingente, el sendero primario vuelve al del programa desde el año
+            # siguiente al shock (2028); los préstamos de proyecto ya comprometidos siguen
+            on = k >= 2 and (p["clause"] == 0 or k == 2)
+            return p["prop"] * S["prop_pb"][k] if on else 0.0
+        fshift = (p["fis_slip"] + prop_at(t)) if proj else 0.0
+        # impulso a importaciones: el desliz entra en nivel (como antes); la Propuesta, por su
+        # variación anual, para que el nivel de importaciones siga a la brecha de saldo primario
+        # y se cierre cuando la Propuesta converge al programa
+        fimp = p["fis_slip"] + prop_at(t) - prop_at(t - 1)
         # precios efectivos
         o["P_prec"][:, t] = f("p_prec") * (1 + (p["sh_prec"] if proj else 0)) * np.exp(z("u_prec")[:, t])
         o["P_basem"][:, t] = f("p_basem") * (1 + (p["sh_basem"] if proj else 0)) * np.exp(z("u_basem")[:, t])
@@ -199,7 +219,7 @@ def run(params=None, series=None, shocks=None, n=1):
             o["M_fuel"][:, t] = o["M_fuel"][:, t - 1] * o["P_oil"][:, t] / o["P_oil"][:, t - 1] * (1 + f("v_fuel"))
             o["M_nf_pre"][:, t] = (o["M_nf"][:, t - 1] * (1 + c["pi_world"]) * (1 + c["eta_y"] * o["g_pre"][:, t])
                                    * (1 - c["eps_m"] * o["rd"][:, t])
-                                   - c["mu"] * (p["fis_slip"] + z("u_pb")[:, t]) * o["Yusd"][:, t - 1])
+                                   - c["mu"] * (fimp + z("u_pb")[:, t]) * o["Yusd"][:, t - 1])
             o["serv"][:, t] = o["serv"][:, t - 1] * (1 + c["pi_world"])
             o["sec"][:, t] = o["sec"][:, t - 1] * (1 + c["remit_g"])
         o["X"][:, t] = o["X_prec"][:, t] + o["X_basem"][:, t] + o["X_hydro"][:, t] + o["X_agro"][:, t] + o["X_other"][:, t]
@@ -209,7 +229,7 @@ def run(params=None, series=None, shocks=None, n=1):
         o["CA_pre"][:, t] = (o["X"][:, t] - o["M_fuel"][:, t] - o["M_nf_pre"][:, t] + o["serv"][:, t]
                              + o["prof"][:, t] + o["pubint"][:, t] + o["imfch"][:, t] + o["sec"][:, t])
         o["fdi"][:, t] = f("fdi") * (p["fdi_mult"] if proj else 1)
-        o["disb"][:, t] = f("disb")
+        o["disb"][:, t] = f("disb") + (p["prop"] * f("prop_disb") if proj else 0.0)
         o["amort"][:, t] = f("amort") + p["reprof"] * (f("reprof_repay") - f("reprof_relief"))
         o["imf_disb"][:, t] = f("imf_disb")
         o["imf_rep"][:, t] = sum(S["imf_disb"][t - k] for k in range(5, 11) if t - k >= 0) / 6
@@ -246,7 +266,7 @@ def run(params=None, series=None, shocks=None, n=1):
         o["rev_h"][:, t] = c["theta_h"] * o["X_hydro"][:, t] * e
         o["rev_m"][:, t] = c["theta_m"] * (o["X_prec"][:, t] + o["X_basem"][:, t]) * e
         o["sub"][:, t] = (f("sub_share") + (p["sub_return"] if proj else 0)) * o["M_fuel"][:, t] * e
-        o["pb_nc"][:, t] = S["pb_nc"][t] + (p["fis_slip"] if proj else 0) + z("u_pb")[:, t]
+        o["pb_nc"][:, t] = S["pb_nc"][t] + fshift + z("u_pb")[:, t]
         o["PB"][:, t] = o["pb_nc"][:, t] * o["Y"][:, t] + o["rev_h"][:, t] + o["rev_m"][:, t] - o["sub"][:, t]
         o["int_ext"][:, t] = f("i_ext") * o["Dext"][:, t - 1] * e
         o["int_dom"][:, t] = (f("i_dom") + z("u_i")[:, t]) * o["Ddom"][:, t - 1]
@@ -334,6 +354,31 @@ def calibrate_imf_replica(target_2029=0.892):
         else:
             lo = mid
     return round((lo + hi) / 2, 4)
+
+
+# Programa vs Propuesta bajo cada escenario de tensión (Cuadro 6 del Producto 3)
+STRESS_PAIRS = [
+    ("Base", {}),
+    ("Réplica del tipo de cambio del FMI", {"rer_adj": None}),
+    ("Reversión de metales preciosos", {"sh_prec": -0.35, "sh_basem": -0.10, "g_shock": -0.010}),
+    ("Declive acelerado del gas + petróleo caro", {"hydro_extra": -0.10, "sh_oil": 0.25, "sub_return": 0.15}),
+    ("Salida de capitales / menos IED", {"priv_shift": -0.8, "fdi_mult": 0.5}),
+    ("Combinado (tormenta)", {"sh_prec": -0.25, "sh_basem": -0.10, "hydro_extra": -0.05, "fis_slip": -0.01,
+                              "priv_shift": -0.4, "fdi_mult": 0.7, "g_shock": -0.010, "cont": 0.03}),
+]
+
+
+def stress_programa_propuesta():
+    """Devuelve [(nombre, salida Programa, salida Propuesta)] para cada escenario de tensión."""
+    rer = calibrate_imf_replica()
+    out = []
+    for name, prm in STRESS_PAIRS:
+        q = dict(PARAM_DEFAULT)
+        q.update(prm)
+        if "rer_adj" in prm:
+            q["rer_adj"] = rer
+        out.append((name, run(q), run({**q, "prop": 1})))
+    return out
 
 
 def scenario_params():
